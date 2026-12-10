@@ -46,10 +46,13 @@ tokens keep ``section_id = NULL`` by construction.
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import orjson
 
@@ -234,17 +237,22 @@ def open_deterministic(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), isolation_level=None)
     # Pragmas MUST precede any DDL — some (page_size, encoding, auto_vacuum)
     # only take effect on an empty database.
-    for pragma in (
-        "PRAGMA encoding = 'UTF-8'",
-        "PRAGMA page_size = 4096",
-        "PRAGMA auto_vacuum = NONE",
-        "PRAGMA journal_mode = DELETE",
-        "PRAGMA synchronous = FULL",
-        "PRAGMA temp_store = MEMORY",
-        "PRAGMA locking_mode = EXCLUSIVE",
-        "PRAGMA foreign_keys = ON",
-    ):
-        conn.execute(pragma)
+    try:
+        for pragma in (
+            "PRAGMA encoding = 'UTF-8'",
+            "PRAGMA page_size = 4096",
+            "PRAGMA auto_vacuum = NONE",
+            "PRAGMA journal_mode = DELETE",
+            "PRAGMA synchronous = FULL",
+            "PRAGMA temp_store = MEMORY",
+            "PRAGMA locking_mode = EXCLUSIVE",
+            "PRAGMA foreign_keys = ON",
+        ):
+            conn.execute(pragma)
+    except BaseException:
+        with suppress(sqlite3.Error):
+            conn.close()
+        raise
     return conn
 
 
@@ -609,3 +617,25 @@ def finalize(conn: sqlite3.Connection) -> None:
     conn.execute("VACUUM")
     conn.commit()
     conn.close()
+
+
+@contextmanager
+def stage_corpus(destination: Path) -> Iterator[sqlite3.Connection]:
+    """Publish a complete corpus on successful exit from the write block."""
+    # The staging directory keeps sidecars private and the rename on one filesystem.
+    staging_dir = TemporaryDirectory(dir=destination.parent, prefix=f".{destination.name}-")
+    try:
+        staged_path = Path(staging_dir.name) / destination.name
+        conn = open_deterministic(staged_path)
+        try:
+            yield conn
+            finalize(conn)
+        except BaseException:
+            with suppress(sqlite3.Error):
+                conn.close()
+            raise
+        os.replace(staged_path, destination)
+    finally:
+        # A cleanup error must not mask a build error or invalidate publication.
+        with suppress(OSError):
+            staging_dir.cleanup()
