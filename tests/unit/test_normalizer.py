@@ -43,8 +43,16 @@ def test_canonicalize_text_preserves_visible_chars() -> None:
     assert canonicalize_text(s) == "ﬁrst ‘quote’ — end"
 
 
+def test_ff_ligature_matches_plain_spelling() -> None:
+    assert normalize("oﬀer") == normalize("offer") == "offer"
+
+
+def test_canonicalize_text_preserves_ff_ligature() -> None:
+    assert canonicalize_text("oﬀer") == "oﬀer"
+
+
 def test_normalize_has_no_ligatures_in_output() -> None:
-    s = "ﬁ ﬂ ﬃ ﬄ ﬅ ﬆ"
+    s = "ﬀ ﬁ ﬂ ﬃ ﬄ ﬅ ﬆ"
     out = normalize(s)
     assert all(not (0xFB00 <= ord(c) <= 0xFB06) for c in out)
 

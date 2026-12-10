@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 
 LIGATURE_MAP: dict[str, str] = {
+    "ﬀ": "ff",   # U+FB00 ﬀ
     "ﬁ": "fi",   # U+FB01 ﬁ
     "ﬂ": "fl",   # U+FB02 ﬂ
     "ﬃ": "ffi",  # U+FB03 ﬃ
