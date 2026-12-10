@@ -32,6 +32,9 @@ requirements_addressed: ASM-05 (See / See also), ASM-06 (graph validation).
 """
 from __future__ import annotations
 
+import sys
+from itertools import pairwise
+
 import pytest
 
 from book_indexer.assembly.cross_refs import (
@@ -296,6 +299,15 @@ class TestFindCycle:
         assert has_cycle is True
         assert "x" in set(path) and "y" in set(path)
 
+    def test_first_cycle_follows_sorted_roots_and_supplied_edges(self):
+        edges = {
+            "z": ["z"],
+            "a": ["c", "b"],
+            "b": ["a"],
+            "c": ["a"],
+        }
+        assert find_cycle(edges) == (True, ["a", "c", "a"])
+
 
 # ---------------------------------------------------------------------------
 # find_dangling
@@ -354,6 +366,15 @@ class TestFindDangling:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def deep_see_chain(make_index_entry):
+    depth = sys.getrecursionlimit() + 10
+    width = len(str(depth))
+    node_ids = [f"node-{i:0{width}d}" for i in range(depth)]
+    entries = [make_index_entry(id=node, see=[target]) for node, target in pairwise(node_ids)]
+    return [*entries, make_index_entry(id=node_ids[-1])]
+
+
 class TestValidateGraph:
     def test_valid_graph_passes(self, make_index_entry, make_locator):
         e1 = _entry(make_index_entry, make_locator, "alpha", ["§2.04.1"])
@@ -365,6 +386,26 @@ class TestValidateGraph:
             see=["alpha"],
         )
         validate_graph([e1, e2])  # should not raise
+
+    def test_deep_acyclic_see_chain(self, deep_see_chain):
+        validate_graph(deep_see_chain)
+
+    def test_back_edge_near_end_of_deep_see_chain(self, deep_see_chain):
+        cycle_ids = [entry.id for entry in deep_see_chain[-3:]]
+        deep_see_chain[-1].see.append(cycle_ids[0])
+
+        with pytest.raises(CycleDetectedError) as error:
+            validate_graph(deep_see_chain)
+        assert str(error.value) == f"Cycle in `see` edges: {cycle_ids + cycle_ids[:1]}"
+
+    def test_converging_acyclic_see_graph(self, make_index_entry):
+        entries = [
+            make_index_entry(id="a", see=["b", "c"]),
+            make_index_entry(id="b", see=["d"]),
+            make_index_entry(id="c", see=["d"]),
+            make_index_entry(id="d"),
+        ]
+        validate_graph(entries)
 
     def test_see_cycle_raises(self, make_index_entry, make_locator):
         e1 = make_index_entry(
