@@ -14,8 +14,8 @@ Sequence:
      (section_resolver), build the section tree (section_tree)
  10. Load spaCy tokenizer
  11. Tokenize body + footnote blocks (skip header_footer/image)
- 12. Write the deterministic SQLite corpus (corpus_writer)
- 13. VACUUM + ANALYZE + close
+ 12. Write the deterministic SQLite corpus in a staging directory (corpus_writer)
+ 13. ANALYZE + VACUUM + close, then atomically publish
 
 The pipeline is intentionally synchronous and single-process — PyMuPDF is
 fast enough at 259 pages and threading introduces nondeterminism. Runtime
@@ -150,8 +150,8 @@ def run_ingest(pdf_path: str | Path, out_dir: str | Path) -> Path:
     """End-to-end Phase-1 pipeline; returns the path of the written SQLite file.
 
     ``out_dir`` is created if missing. The resulting file lands at
-    ``out_dir / 'page_corpus.sqlite'``. Any pre-existing file at that path is
-    overwritten atomically (the corpus_writer opens with ``unlink()`` first).
+    ``out_dir / 'page_corpus.sqlite'``. The completed corpus atomically replaces
+    any pre-existing file at that path.
     """
     # Determinism env (belt + suspenders — pytest conftest sets these too).
     os.environ.setdefault("PYTHONHASHSEED", "0")
@@ -226,42 +226,43 @@ def run_ingest(pdf_path: str | Path, out_dir: str | Path) -> Path:
             s.global_id: (folio_infos[s.start_pdf_page].folio or "")
             for s in tree_sections
         }
+        pdf_page_count = doc.page_count
 
-        # ---------------- Write corpus ----------------
-        conn = corpus_writer.open_deterministic(corpus_path)
-        try:
-            corpus_writer.create_schema(conn)
-            corpus_writer.write_pages(
-                conn, folio_infos, page_sections, active_chapter_sections,
-                block_counts, bbox_pages,
-            )
-            corpus_writer.write_sections(conn, tree_sections, start_folios)
-            corpus_writer.write_tokens(conn, tokens)
-            corpus_writer.assign_section_ids(conn)
-            corpus_writer.write_folio_audit(conn, folio_audit)
-            corpus_writer.write_header_footer_audit(conn, hf_audit)
-            corpus_writer.write_classification_audit(
-                conn, all_classifications, body_mode, y_bands.body_top, y_bands.body_bot,
-            )
-            corpus_writer.write_metadata(
-                conn,
-                MetadataInputs(
-                    pdf_path=pdf_path,
-                    pdf_page_count=doc.page_count,
-                    pymupdf_version=pymupdf.__version__,
-                    pymupdf_textflags=PYMUPDF_TEXTFLAGS_DICT,
-                    spacy_version=spacy.__version__,  # pyright: ignore[reportPrivateImportUsage]
-                    spacy_model="en_core_web_lg",
-                    spacy_model_sha256=spacy_model_sha256(),
-                    y_bands=y_bands,
-                    body_font_mode=body_mode,
-                    footnote_threshold=body_mode - 1.0,
-                    section_fixture_path=Path("fixtures/sections.yaml"),
-                    folio_fixture_path=Path("fixtures/folios.yaml"),
-                    pipeline_version=PIPELINE_VERSION,
-                ),
-            )
-        finally:
-            corpus_writer.finalize(conn)
+    with corpus_writer.stage_corpus(corpus_path) as conn:
+        corpus_writer.create_schema(conn)
+        corpus_writer.write_pages(
+            conn,
+            folio_infos,
+            page_sections,
+            active_chapter_sections,
+            block_counts,
+            bbox_pages,
+        )
+        corpus_writer.write_sections(conn, tree_sections, start_folios)
+        corpus_writer.write_tokens(conn, tokens)
+        corpus_writer.assign_section_ids(conn)
+        corpus_writer.write_folio_audit(conn, folio_audit)
+        corpus_writer.write_header_footer_audit(conn, hf_audit)
+        corpus_writer.write_classification_audit(
+            conn, all_classifications, body_mode, y_bands.body_top, y_bands.body_bot
+        )
+        corpus_writer.write_metadata(
+            conn,
+            MetadataInputs(
+                pdf_path=pdf_path,
+                pdf_page_count=pdf_page_count,
+                pymupdf_version=pymupdf.__version__,
+                pymupdf_textflags=PYMUPDF_TEXTFLAGS_DICT,
+                spacy_version=spacy.__version__,  # pyright: ignore[reportPrivateImportUsage]
+                spacy_model="en_core_web_lg",
+                spacy_model_sha256=spacy_model_sha256(),
+                y_bands=y_bands,
+                body_font_mode=body_mode,
+                footnote_threshold=body_mode - 1.0,
+                section_fixture_path=Path("fixtures/sections.yaml"),
+                folio_fixture_path=Path("fixtures/folios.yaml"),
+                pipeline_version=PIPELINE_VERSION,
+            ),
+        )
 
     return corpus_path
