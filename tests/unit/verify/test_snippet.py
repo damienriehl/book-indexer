@@ -69,10 +69,11 @@ def test_snippet_does_not_cross_page_boundary(mem_conn):
     """Pitfall 6: ±30 window clips at pdf_page boundary — never bleeds to next page."""
     _insert_page(mem_conn, 1)
     _insert_page(mem_conn, 2)
-    _insert_tokens(mem_conn, 1, ["voir", "dire"] + ["x"] * 60)  # 62 tokens
+    words = ["voir", "dire"] + ["x"] * 60
+    _insert_tokens(mem_conn, 1, words)
     _insert_tokens(mem_conn, 2, ["next_page_token"] * 60)
     s = build_snippet(mem_conn, pdf_page=1, token_start=0, token_end=1)
-    assert "next_page_token" not in s
+    assert s == " ".join(words[:32])
 
 
 def test_snippet_raises_when_page_too_short(mem_conn):
@@ -81,3 +82,51 @@ def test_snippet_raises_when_page_too_short(mem_conn):
     _insert_tokens(mem_conn, 1, ["a", "b"])  # only 2 tokens; joined = "a b" = 3 chars
     with pytest.raises(VerifierError, match=">=60-char snippet|60-char"):
         build_snippet(mem_conn, pdf_page=1, token_start=0, token_end=1)
+
+
+@pytest.mark.parametrize(("token_start", "token_end"), [(15, 16), (14, 15)])
+def test_snippet_rejects_stale_offsets(mem_conn, token_start, token_end):
+    _insert_page(mem_conn, 1)
+    _insert_page(mem_conn, 2)
+    _insert_tokens(mem_conn, 1, ["context"] * 15)
+    _insert_tokens(mem_conn, 2, ["other"] * 17)
+
+    with pytest.raises(VerifierError, match="match span"):
+        build_snippet(mem_conn, pdf_page=1, token_start=token_start, token_end=token_end)
+
+
+@pytest.mark.parametrize("replacement", [None, 4.5], ids=["deleted", "fractional"])
+def test_snippet_rejects_missing_interior_token(mem_conn, replacement):
+    _insert_page(mem_conn, 1)
+    _insert_tokens(mem_conn, 1, ["context"] * 15)
+    if replacement is None:
+        mem_conn.execute("DELETE FROM tokens WHERE pdf_page = 1 AND token_index = 4")
+    else:
+        mem_conn.execute(
+            "UPDATE tokens SET token_index = ? WHERE pdf_page = 1 AND token_index = 4",
+            (replacement,),
+        )
+
+    with pytest.raises(VerifierError, match="match span"):
+        build_snippet(mem_conn, pdf_page=1, token_start=3, token_end=5)
+
+
+def test_snippet_rejects_reversed_span(mem_conn):
+    _insert_page(mem_conn, 1)
+    _insert_tokens(mem_conn, 1, ["context"] * 15)
+
+    with pytest.raises(VerifierError, match="match span"):
+        build_snippet(mem_conn, pdf_page=1, token_start=5, token_end=4)
+
+
+def test_snippet_widens_for_valid_match_at_page_edge(mem_conn):
+    _insert_page(mem_conn, 1)
+    _insert_page(mem_conn, 2)
+    words = ["Edge"] + ["x"] * 30 + ["context"] * 21
+    _insert_tokens(mem_conn, 1, words)
+    _insert_tokens(mem_conn, 2, ["other"] * 52)
+    mem_conn.execute("DELETE FROM tokens WHERE pdf_page = 1 AND token_index BETWEEN 15 AND 30")
+
+    snippet = build_snippet(mem_conn, pdf_page=1, token_start=0, token_end=0)
+
+    assert snippet == " ".join(words[:15] + words[31:51])
