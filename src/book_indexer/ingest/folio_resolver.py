@@ -588,7 +588,7 @@ class CascadeFolioResolver:
                     for offset, q in enumerate(range(pa + 1, pb), start=1):
                         if q in tier_used:
                             continue
-                        if offset == 1 and gap_pages == 2:
+                        if offset == 1:
                             tier3_reasons[q] = "chapter_start_or_blank"
                             continue
                         filled = _int_to_folio(a_int + offset - 1, sa)
