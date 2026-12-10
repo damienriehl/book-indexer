@@ -18,8 +18,8 @@ Python is a code smell that invites sort-key drift.
 
 Body-only filter (VER-05(c) + Phase 1 D-24): `block_type='body' AND
 section_id IS NOT NULL`. Footnote / header_footer / pre-§-1 tokens have
-section_id=NULL and are excluded; emission outside a section's token range
-is forbidden.
+section_id=NULL and are excluded. A change in section or a gap in the
+original token indices ends a match window.
 """
 from __future__ import annotations
 
@@ -75,9 +75,21 @@ def scan_matches(
             continue
 
         page_len = len(tokens)
+        run_end = 0
         for i in range(page_len):
+            if i == run_end:
+                # Find the exclusive end of this contiguous section run once.
+                start_index, _, _, _, section_id = tokens[i]
+                run_end = i + 1
+                while (
+                    run_end < page_len
+                    and tokens[run_end][0] == start_index + (run_end - i)
+                    and tokens[run_end][4] == section_id
+                ):
+                    run_end += 1
+
             # Exact (norm) — canonical-length window.
-            if i + n <= page_len:
+            if i + n <= run_end:
                 window = tokens[i : i + n]
                 if all(q.norm == w[1] for q, w in zip(query_tokens, window, strict=True)):
                     yield MatchHit(
@@ -108,7 +120,7 @@ def scan_matches(
             matched = False
             for av in variants:
                 m = len(av)
-                if m == 0 or i + m > page_len:
+                if m == 0 or i + m > run_end:
                     continue
                 av_window = tokens[i : i + m]
                 if all(q.norm == w[1] for q, w in zip(av, av_window, strict=True)):

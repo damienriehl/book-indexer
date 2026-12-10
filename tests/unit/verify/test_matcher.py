@@ -139,6 +139,8 @@ def test_multi_token_phrase_spans_within_page(mem_conn):
         ("in", "in", "in", 1),
         ("limine", "limine", "limine", 1),
     ])
+    mem_conn.execute("UPDATE tokens SET bbox='[360,72,410,84]' WHERE token_index=3")
+    mem_conn.execute("UPDATE tokens SET bbox='[72,86,125,98]' WHERE token_index IN (4, 5)")
     qs = [QueryToken(norm="motion", lemma="motion"),
           QueryToken(norm="in", lemma="in"),
           QueryToken(norm="limine", lemma="limine")]
@@ -146,6 +148,57 @@ def test_multi_token_phrase_spans_within_page(mem_conn):
     assert len(hits) == 1
     assert hits[0].token_start == 3
     assert hits[0].token_end == 5
+
+
+@pytest.mark.parametrize("mode", ["exact", "lemma", "acronym"])
+@pytest.mark.parametrize("boundary", ["adjacent_section", "nested_section", "footnote"])
+def test_phrase_cannot_cross_a_boundary(mem_conn, boundary, mode):
+    _insert_page(mem_conn, 1)
+    section_end = {"adjacent_section": 1, "nested_section": 2, "footnote": 3}
+    _insert_section(mem_conn, 1, "§1.01", 2, 1, 0, 1, section_end[boundary])
+    tokens = [
+        ("Motions", "motions", "motion", 1),
+        ("in", "in", "in", 1),
+        ("limine", "limine", "limine", 1),
+    ]
+    if boundary == "adjacent_section":
+        _insert_section(mem_conn, 2, "§1.02", 2, 1, 2, 1, 2)
+        tokens[2] = ("limine", "limine", "limine", 2)
+    elif boundary == "nested_section":
+        _insert_section(mem_conn, 2, "§1.01.1", 3, 1, 1, 1, 1, parent_id=1)
+        tokens[1] = ("in", "in", "in", 2)
+    else:
+        tokens.insert(1, ("note", "note", "note", None))
+    _insert_tokens(mem_conn, 1, tokens)
+    if boundary == "footnote":
+        mem_conn.execute("UPDATE tokens SET block_type='footnote' WHERE token_index=1")
+
+    query = [
+        QueryToken(norm="motion" if mode == "lemma" else "motions", lemma="motion"),
+        QueryToken(norm="in", lemma="in"),
+        QueryToken(norm="limine", lemma="limine"),
+    ]
+    variants = None
+    if mode == "acronym":
+        variants = [query]
+        query = [QueryToken(norm="other", lemma="other")]
+
+    assert list(scan_matches(mem_conn, query, variants)) == []
+
+
+def test_single_token_acronym_can_match_at_section_boundary(mem_conn):
+    _insert_page(mem_conn, 1)
+    _insert_section(mem_conn, 1, "§1.01", 2, 1, 0, 1, 0)
+    _insert_section(mem_conn, 2, "§1.02", 2, 1, 1, 1, 1)
+    _insert_tokens(mem_conn, 1, [("FRE", "fre", "fre", 1), ("practice", "practice", "practice", 2)])
+    acronym = QueryToken(norm="fre", lemma="fre")
+    query = [acronym, QueryToken(norm="practice", lemma="practice")]
+
+    hits = list(scan_matches(mem_conn, query, [[acronym]]))
+
+    assert [(hit.match_mode, hit.token_start, hit.token_end, hit.section_id) for hit in hits] == [
+        ("acronym", 0, 0, 1),
+    ]
 
 
 # ----- VER-03: phrase starting on page N cites page N even if continues to N+1 -----
