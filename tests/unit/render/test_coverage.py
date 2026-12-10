@@ -10,15 +10,18 @@ Covers ≥13 sub-tests per Plan 05-03:
   - Range collapses summary
   - Render performance placeholder
   - LF-only output + determinism
-  - Integration smoke against live coverage.draft.md + IR + SQLite
+  - Synthetic SQLite integration and optional live-artifact smoke
 """
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
+import orjson
 import pytest
 
+from book_indexer.render.audit import dump_sections
 from book_indexer.render.coverage import (
     PER_SECTION_TOPN,
     extend_coverage_report,
@@ -132,26 +135,29 @@ def synth_synthetics(make_locator):
 
 @pytest.fixture
 def synth_corpus(tmp_path: Path) -> Path:
-    """Synthetic SQLite providing folio_resolution_audit only (coverage.py
-    consumes this for the folio-tier histogram).
-    """
+    """SQLite corpus with the columns used by section export and folio-tier counts."""
     db = tmp_path / "synth.sqlite"
-    conn = sqlite3.connect(db)
-    conn.executescript(
-        """
-        CREATE TABLE folio_resolution_audit (
-            pdf_page INTEGER PRIMARY KEY,
-            final_folio TEXT,
-            final_tier TEXT NOT NULL
-        );
-        """
-    )
-    conn.executemany(
-        "INSERT INTO folio_resolution_audit (pdf_page, final_folio, final_tier) VALUES (?,?,?)",
-        [(1, "i", "TIER_2"), (2, "ii", "TIER_2"), (3, None, "NONE")],
-    )
-    conn.commit()
-    conn.close()
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE sections (
+                section_id INTEGER PRIMARY KEY,
+                section_ref TEXT NOT NULL,
+                section_level INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                chapter INTEGER NOT NULL,
+                start_pdf_page INTEGER NOT NULL,
+                end_pdf_page INTEGER NOT NULL,
+                start_folio TEXT NOT NULL
+            );
+            INSERT INTO sections VALUES
+                (1, '§2.04', 2, 'Bar', 2, 119, 130, '119'),
+                (2, '§1.02', 2, 'Foo', 1, 78, 90, '78');
+
+            CREATE TABLE folio_resolution_audit (final_tier TEXT NOT NULL);
+            INSERT INTO folio_resolution_audit VALUES ('TIER_2'), ('TIER_2'), ('NONE');
+            """
+        )
     return db
 
 
@@ -556,6 +562,47 @@ def test_orphan_variants_table(
     assert "completely-orphaned-variant-xyz" in orphan_block
 
 
+def test_extend_coverage_from_synthetic_corpus(
+    synth_tree, synth_ledger, synth_sections_payload, synth_corpus,
+):
+    with closing(sqlite3.connect(f"file:{synth_corpus}?mode=ro", uri=True)) as conn:
+        sections_payload = orjson.loads(dump_sections(conn))
+    assert sections_payload == synth_sections_payload
+
+    report = extend_coverage_report(
+        draft_md=PHASE4_DRAFT,
+        tree=synth_tree,
+        evidence_ledger=synth_ledger,
+        sections_payload=sections_payload,
+        render_metrics={},
+        b05_drops=[],
+        b06_synthetics=[],
+        range_collapses_total=0,
+        corpus_path=synth_corpus,
+        phase4_provenance={},
+    ).decode("utf-8")
+
+    section_counts = report.split("## 8. Per-Section Concept Counts")[1].split("\n## ")[0]
+    assert [line for line in section_counts.splitlines() if line.startswith("| ")] == [
+        "| Section | Entries |",
+        "| §1.02 | 2 |",
+        "| §2.04 | 1 |",
+    ]
+
+    folio_tiers = report.split("## 9. Folio-Tier Histogram")[1].split("\n## ")[0]
+    assert [line for line in folio_tiers.splitlines() if line.startswith("| ")] == [
+        "| Tier | Pages |",
+        "| NONE | 1 |",
+        "| TIER_2 | 2 |",
+    ]
+
+    section_tiers = report.split("## 10. Section-Tier Histogram")[1].split("\n## ")[0]
+    assert [line for line in section_tiers.splitlines() if line.startswith("| ")] == [
+        "| Level | Locators |",
+        "| 2 | 4 |",
+    ]
+
+
 # -----------------------------------------------------------------------------
 # Integration smoke against live files.
 # -----------------------------------------------------------------------------
@@ -577,10 +624,7 @@ LIVE_PROVENANCE = Path("artifacts/index_tree.provenance.json")
 def test_extend_coverage_live_smoke():
     import json
 
-    import orjson
-
     from book_indexer.assembly import IndexTree as _IT
-    from book_indexer.render.audit import dump_sections
 
     draft = LIVE_DRAFT.read_bytes()
     tree = _IT(**json.loads(LIVE_TREE.read_bytes()))
