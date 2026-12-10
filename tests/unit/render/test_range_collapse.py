@@ -6,6 +6,7 @@ and a live-IR snapshot anchor (vacuous on the reference corpus v1.0).
 """
 from __future__ import annotations
 
+from itertools import permutations
 from pathlib import Path
 
 import pytest
@@ -129,6 +130,23 @@ def test_no_collapse_cross_section(make_locator):
     assert all(not f.is_range for f in formatted)
 
 
+def test_duplicate_folio_is_grouped_within_each_section(make_locator):
+    from book_indexer.render.range_collapse import collapse_locators
+
+    locs = [
+        make_locator(section_ref="§3.01", folio="78", evidence_id=4),
+        make_locator(section_ref="§2.04", folio="78", evidence_id=3),
+        make_locator(section_ref="§3.01", folio="78", evidence_id=2),
+        make_locator(section_ref="§2.04", folio="78", evidence_id=1),
+    ]
+
+    formatted = collapse_locators(locs)
+    assert [(f.rendered, f.evidence_ids) for f in formatted] == [
+        ("§ 2.04 (p. 78)", (1, 3)),
+        ("§ 3.01 (p. 78)", (2, 4)),
+    ]
+
+
 def test_roman_excluded_from_collapse(make_locator):
     """RESEARCH §H-6 fixture 4: iii,iv → 2 separate (Roman is int-incompatible)."""
     from book_indexer.render.range_collapse import collapse_locators
@@ -140,6 +158,24 @@ def test_roman_excluded_from_collapse(make_locator):
     formatted = collapse_locators(locs)
     assert [f.is_range for f in formatted] == [False, False]
     assert len(formatted) == 2
+
+
+@pytest.mark.parametrize("folio", ["²", "７８"])
+def test_non_ascii_digit_folios_are_individual_hits(make_locator, folio):
+    from book_indexer.render.range_collapse import collapse_locators
+
+    locs = [
+        make_locator(folio=folio, evidence_id=3),
+        make_locator(folio="79", evidence_id=2),
+        make_locator(folio=folio, evidence_id=1),
+    ]
+
+    formatted = collapse_locators(locs)
+    assert [(f.rendered, f.evidence_ids) for f in formatted] == [
+        ("§ 2.04 (p. 79)", (2,)),
+        (f"§ 2.04 (p. {folio})", (1,)),
+        (f"§ 2.04 (p. {folio})", (3,)),
+    ]
 
 
 def test_three_contiguous_collapses_to_range(make_locator):
@@ -224,18 +260,40 @@ def test_two_runs_with_gap_in_same_section(make_locator):
 
 
 def test_evidence_ids_preserved_on_range(make_locator):
-    """Collapsed range carries ALL underlying evidence_ids in folio order."""
+    """Duplicate hits contribute evidence to one range in a stable order."""
     from book_indexer.render.range_collapse import collapse_locators
 
     locs = [
         make_locator(section_ref="§2.04", folio="80", evidence_id=99),
         make_locator(section_ref="§2.04", folio="78", evidence_id=42),
         make_locator(section_ref="§2.04", folio="79", evidence_id=7),
+        make_locator(section_ref="§2.04", folio="78", evidence_id=23),
     ]
-    formatted = collapse_locators(locs)
-    assert len(formatted) == 1
-    # evidence_ids in folio-sort order: 78→42, 79→7, 80→99
-    assert formatted[0].evidence_ids == (42, 7, 99)
+
+    for hits in permutations(locs):
+        formatted = collapse_locators(hits)
+        assert len(formatted) == 1
+        assert formatted[0].rendered == "§ 2.04 (pp. 78–80)"
+        assert formatted[0].is_range
+        assert formatted[0].evidence_ids == (23, 42, 7, 99)
+
+
+def test_equal_numeric_values_keep_distinct_folio_labels(make_locator):
+    from book_indexer.render.range_collapse import collapse_locators
+
+    locs = [
+        make_locator(folio="78", evidence_id=3),
+        make_locator(folio="078", evidence_id=2),
+        make_locator(folio="79", evidence_id=4),
+        make_locator(folio="078", evidence_id=1),
+    ]
+
+    for hits in permutations(locs):
+        formatted = collapse_locators(hits)
+        assert [(f.rendered, f.evidence_ids) for f in formatted] == [
+            ("§ 2.04 (p. 078)", (1, 2)),
+            ("§ 2.04 (pp. 78–79)", (3, 4)),
+        ]
 
 
 def test_output_sorted_by_section_then_folio(make_locator):
