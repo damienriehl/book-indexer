@@ -23,7 +23,7 @@ def test_normalize_is_idempotent(s: str) -> None:
 @settings(max_examples=300)
 @given(
     st.text(
-        alphabet="fiflﬁﬂﬃﬄﬅﬆ-­‘’“”–— ​﻿ abcABC ",
+        alphabet="fiflﬀﬁﬂﬃﬄﬅﬆ-­‘’“”–— ​﻿ abcABC ",
         min_size=0,
         max_size=100,
     )

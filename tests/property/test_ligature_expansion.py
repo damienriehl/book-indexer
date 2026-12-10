@@ -16,7 +16,7 @@ from hypothesis import strategies as st
 
 from book_indexer.ingest.normalizer import normalize
 
-LIGATURES = "ﬁﬂﬃﬄﬅﬆ"  # U+FB01..U+FB06
+LIGATURES = "ﬀﬁﬂﬃﬄﬅﬆ"  # U+FB00..U+FB06
 
 
 @settings(max_examples=400)
@@ -76,7 +76,7 @@ def test_normalize_expands_every_ligature_to_expected_ascii(chars: list[str]) ->
 
     Each ligature must map to its documented ASCII expansion (D-15).
     """
-    mapping = {"ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "ft", "ﬆ": "st"}
+    mapping = {"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "ft", "ﬆ": "st"}
     s = "".join(chars)
     expected = "".join(mapping[c] for c in chars)
     assert normalize(s) == expected, (
