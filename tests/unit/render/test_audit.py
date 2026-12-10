@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 
 import orjson
@@ -301,10 +302,11 @@ def test_enrich_evidence_adds_section_bounds(synth_ro_conn, synth_ledger):
     sections = orjson.loads(dump_sections(synth_ro_conn))
     out = enrich_evidence_ledger(synth_ledger, sections)
     payload = orjson.loads(out)
-    for row in payload["entries"]:
-        assert "section_bounds" in row
-        sb = row["section_bounds"]
-        assert set(sb.keys()) == {"start_pdf_page", "end_pdf_page", "start_folio"}
+    assert {row["id"]: row["section_bounds"] for row in payload["entries"]} == {
+        1: {"start_pdf_page": 1, "end_pdf_page": 3, "start_folio": "i"},
+        2: {"start_pdf_page": 2, "end_pdf_page": 3, "start_folio": "ii"},
+        3: {"start_pdf_page": 2, "end_pdf_page": 3, "start_folio": "ii"},
+    }
 
 
 def test_enrich_evidence_preserves_original_fields(synth_ro_conn, synth_ledger):
@@ -327,9 +329,7 @@ def test_enrich_evidence_sorted_by_id(synth_ro_conn, synth_ledger):
     assert ids == sorted(ids)
 
 
-def test_enrich_evidence_raises_on_missing_section_ref(
-    synth_ro_conn, synth_ledger, tmp_path
-):
+def test_enrich_evidence_raises_on_missing_section_ref(synth_ro_conn, tmp_path):
     bad_rows = {
         "entries": [
             {
@@ -350,8 +350,37 @@ def test_enrich_evidence_raises_on_missing_section_ref(
     p = tmp_path / "bad_ledger.json"
     p.write_bytes(orjson.dumps(bad_rows))
     sections = orjson.loads(dump_sections(synth_ro_conn))
-    with pytest.raises(RenderError):
+    with pytest.raises(RenderError) as exc:
         enrich_evidence_ledger(p, sections)
+    assert str(exc.value) == (
+        "section_ref='§999' not found in sections payload "
+        "(row id=99). Phase 4/1 schema drift?"
+    )
+
+
+@pytest.mark.parametrize("missing_id", ["absent", "null"])
+def test_enrich_evidence_raises_on_missing_row_id(synth_ro_conn, synth_ledger, missing_id):
+    ledger = orjson.loads(synth_ledger.read_bytes())
+    row = ledger["entries"][1]
+    if missing_id == "absent":
+        del row["id"]
+    else:
+        row["id"] = None
+    synth_ledger.write_bytes(orjson.dumps(ledger))
+
+    sections = orjson.loads(dump_sections(synth_ro_conn))
+    with pytest.raises(RenderError, match="missing id at ledger row 2"):
+        enrich_evidence_ledger(synth_ledger, sections)
+
+
+def test_enrich_evidence_raises_on_duplicate_row_id(synth_ro_conn, synth_ledger):
+    ledger = orjson.loads(synth_ledger.read_bytes())
+    ledger["entries"][2]["id"] = ledger["entries"][0]["id"]
+    synth_ledger.write_bytes(orjson.dumps(ledger))
+
+    sections = orjson.loads(dump_sections(synth_ro_conn))
+    with pytest.raises(RenderError, match="duplicate ledger row id=2"):
+        enrich_evidence_ledger(synth_ledger, sections)
 
 
 # -----------------------------------------------------------------------------
@@ -368,8 +397,28 @@ def test_build_audit_bundle_exactly_three_keys(synth_db, synth_ledger):
     }
 
 
+def test_build_audit_bundle_raises_on_duplicate_section_ref(synth_db, synth_ledger):
+    with closing(sqlite3.connect(synth_db)) as conn, conn:
+        conn.execute(
+            """
+            INSERT INTO sections (
+                section_id, section_ref, global_id, section_level, chapter, parent_id,
+                title, start_pdf_page, start_token_offset, end_pdf_page,
+                end_token_offset, start_folio
+            )
+            VALUES (3, '§1', 'ch1-s1-duplicate', 1, 1, 1, 'Duplicate Section', 3, 0, 3, 0, '1')
+            """
+        )
+
+    with pytest.raises(RenderError, match="duplicate section_ref='§1'"):
+        build_audit_bundle(synth_db, synth_ledger)
+
+
 def test_build_audit_bundle_determinism(synth_db, synth_ledger):
     a = build_audit_bundle(synth_db, synth_ledger)
+    ledger = orjson.loads(synth_ledger.read_bytes())
+    ledger["entries"].reverse()
+    synth_ledger.write_bytes(orjson.dumps(ledger))
     b = build_audit_bundle(synth_db, synth_ledger)
     for key in a:
         assert a[key] == b[key], f"{key} differs across invocations"
