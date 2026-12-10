@@ -381,43 +381,86 @@ def test_check_a_ignores_type_annotations(tmp_path: Path) -> None:
 # ----------------------------------------------------------------------------
 #
 # Phase 9 (REND-01) extends Lock #1 / Lock #2 to the new editorial-overrides
-# curator fixture. The fixture is loaded by Pydantic with ``extra="forbid"``
-# at runtime; this test is the AST-time defense in depth — it walks the
-# parsed YAML tree and asserts no key in the locator denylist appears at
-# any depth. The denylist is a SUPERSET of ``_LOCATOR_KEYS`` (which only
-# covers ``section_ref``, ``folio``, ``pdf_page``); it adds ``page``,
-# ``pp``, and ``p`` per CONTEXT D-08 because YAML keys could shorthand any
-# of those.
+# curator fixture. Pydantic loads the fixture with ``extra="forbid"`` at
+# runtime. This invariant walks the parsed YAML tree for forbidden keys
+# at any depth. The denylist extends ``_LOCATOR_KEYS`` with ``page``,
+# ``pp``, and ``p`` per CONTEXT D-08.
 #
-# The fixture itself lands in Wave 1; this test SKIPs until then.
+# The synthetic tests always run. The repository fixture check requires the
+# optional editorial fixture.
 # ----------------------------------------------------------------------------
 
 
 _FIXTURE_EDITORIAL = _REPO_ROOT / "fixtures" / "index_editorial_overrides.yaml"
 
 
-def test_editorial_overrides_fixture_has_no_locator_keys() -> None:
-    """Lock #1 spirit + Lock #2: the editorial-overrides fixture must not
-    contain ``page``, ``pdf_page``, ``section_ref``, ``folio``, ``pp``, ``p``
-    keys at any depth. Empty / missing fixture is acceptable until Wave 1.
-
-    REND-01 — Check C (YAML denylist scan).
-    """
-    if not _FIXTURE_EDITORIAL.exists():
-        pytest.skip("fixture lands in Wave 1")
-    raw = _yaml.safe_load(_FIXTURE_EDITORIAL.read_text(encoding="utf-8"))
+def _find_editorial_locator_keys(raw: object) -> list[str]:
+    """Return paths to forbidden mapping keys in a parsed YAML tree."""
     forbidden = {"page", "pdf_page", "section_ref", "folio", "pp", "p"}
     found: list[str] = []
 
     def walk(node: object, path: str) -> None:
         if isinstance(node, dict):
-            for k, v in node.items():
-                if isinstance(k, str) and k in forbidden:
-                    found.append(f"{path}/{k}")
-                walk(v, f"{path}/{k}")
+            for key, value in node.items():
+                key_path = f"{path}/{key}"
+                if isinstance(key, str) and key in forbidden:
+                    found.append(key_path)
+                walk(value, key_path)
         elif isinstance(node, list):
-            for i, item in enumerate(node):
-                walk(item, f"{path}[{i}]")
+            for index, item in enumerate(node):
+                walk(item, f"{path}[{index}]")
 
     walk(raw, "")
+    return found
+
+
+def test_editorial_locator_scan_reports_nested_key_paths() -> None:
+    overrides = {
+        "entries": [
+            {"label": "Overview"},
+            {
+                "changes": {"page": 4, "section_ref": "§ 2.04"},
+                "notes": [
+                    {"folio": "iv", "pdf_page": 7},
+                    {"pp": "7–9", "p": 10},
+                ],
+            },
+        ],
+    }
+
+    assert _find_editorial_locator_keys(overrides) == [
+        "/entries[1]/changes/page",
+        "/entries[1]/changes/section_ref",
+        "/entries[1]/notes[0]/folio",
+        "/entries[1]/notes[0]/pdf_page",
+        "/entries[1]/notes[1]/pp",
+        "/entries[1]/notes[1]/p",
+    ]
+
+
+def test_editorial_locator_scan_accepts_text_values() -> None:
+    overrides = {
+        "entries": [
+            {
+                "label": "page",
+                "note": "See folio iv and § 2.04 for context.",
+                "aliases": ["folio", "pdf_page", "section_ref", "pp", "p"],
+            },
+        ],
+    }
+
+    assert _find_editorial_locator_keys(overrides) == []
+
+
+def test_editorial_overrides_fixture_has_no_locator_keys() -> None:
+    """Lock #1 spirit + Lock #2: the editorial-overrides fixture must not
+    contain ``page``, ``pdf_page``, ``section_ref``, ``folio``, ``pp``, ``p``
+    keys at any depth when the optional fixture is present.
+
+    REND-01 — Check C (YAML denylist scan).
+    """
+    if not _FIXTURE_EDITORIAL.exists():
+        pytest.skip("optional editorial overrides fixture is absent")
+    raw = _yaml.safe_load(_FIXTURE_EDITORIAL.read_text(encoding="utf-8"))
+    found = _find_editorial_locator_keys(raw)
     assert not found, f"Lock #1/#2: locator keys in fixture: {found}"
