@@ -28,9 +28,8 @@ Critical design contracts (RESEARCH §H-7, §H-8, §H-12):
   - All queries use ``ORDER BY`` for byte-determinism.
   - All emitted bytes are LF-only (no CRLF).
   - Both JSON outputs use orjson ``OPT_SORT_KEYS | OPT_INDENT_2``.
-  - ``enrich_evidence_ledger`` raises ``RenderError`` on any unmatched
-    section_ref (Phase 4 invariant should make this impossible; defensive
-    against drift).
+  - ``enrich_evidence_ledger`` raises ``RenderError`` when join identifiers
+    are missing or ambiguous.
 
 Per Open Question 3 (RESEARCH §H-12): synthesized entries (B-06) are
 render-time projections — they appear ONLY in coverage.md section 13,
@@ -198,20 +197,33 @@ def enrich_evidence_ledger(ledger_path: Path, sections_payload: dict) -> bytes:
     appends ``section_bounds: {start_pdf_page, end_pdf_page, start_folio}``.
 
     Raises:
-        RenderError: if any row's section_ref is not in the sections
-            payload — defense in depth against Phase 4 / Phase 1 schema
-            drift.
+        RenderError: if section references repeat in the sections payload,
+            ledger row IDs are missing or repeated, or a row's section_ref
+            is not in the sections payload.
 
     Output rows are sorted by ``id`` ASC (monotonic from Phase 4) for
     byte-determinism. orjson ``OPT_SORT_KEYS | OPT_INDENT_2``.
     """
     ledger = orjson.loads(Path(ledger_path).read_bytes())
-    section_index: dict[str, dict[str, Any]] = {
-        s["section_ref"]: s for s in sections_payload.get("sections", [])
-    }
+    section_index: dict[str, dict[str, Any]] = {}
+    for section in sections_payload.get("sections", []):
+        section_ref = section["section_ref"]
+        if section_ref in section_index:
+            raise RenderError(f"duplicate section_ref={section_ref!r} in sections payload")
+        section_index[section_ref] = section
+
+    rows = ledger.get("entries", [])
+    seen_ids: set[int] = set()
+    for position, row in enumerate(rows, start=1):
+        row_id = row.get("id")
+        if row_id is None:
+            raise RenderError(f"missing id at ledger row {position}")
+        if row_id in seen_ids:
+            raise RenderError(f"duplicate ledger row id={row_id!r}")
+        seen_ids.add(row_id)
 
     enriched: list[dict[str, Any]] = []
-    for row in ledger.get("entries", []):
+    for row in rows:
         section_ref = row.get("section_ref")
         sec = section_index.get(section_ref)
         if sec is None:
