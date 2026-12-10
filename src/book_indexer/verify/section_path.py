@@ -20,10 +20,11 @@ from .errors import VerifierError
 
 
 def resolve_section_path(conn: sqlite3.Connection, section_id: int) -> list[str]:
-    """Walk sections.parent_id from section_id up to the level-1 root.
+    """Walk sections.parent_id from section_id to the root.
 
     Returns section_refs in root-to-leaf order (level 1 → level N).
     Excludes level-0 (Chapter) per RESEARCH §Pitfall 8.
+    Returns an empty list if the starting section or any ancestor is missing.
     Raises VerifierError on cycle or depth > 5.
     """
     path: list[str] = []
@@ -43,7 +44,7 @@ def resolve_section_path(conn: sqlite3.Connection, section_id: int) -> list[str]
             (cur,),
         ).fetchone()
         if row is None:
-            break
+            return []
         ref, level, parent_id = row
         if level >= 1:  # skip level 0 (Chapter) per RESEARCH Pitfall 8
             path.append(ref)
