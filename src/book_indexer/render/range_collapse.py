@@ -31,7 +31,7 @@ EN_DASH: str = "–"  # U+2013 EN DASH
 
 def _is_arabic(folio: str) -> bool:
     """True iff folio is a non-empty string of ASCII digits."""
-    return bool(folio) and folio.isdigit()
+    return folio.isascii() and folio.isdigit()
 
 
 def _format_section_ref(section_ref: str) -> str:
@@ -58,18 +58,11 @@ def _format_range_locator(section_ref: str, low: int, high: int) -> str:
 
 
 def collapse_locators(locators: Iterable[Locator]) -> list[FormattedLocator]:
-    """D-03 contiguous-folio collapse.
+    """Collapse consecutive Arabic folios within each section.
 
-    Algorithm:
-      1. Group locators by section_ref.
-      2. Within each group, partition by folio_kind (Arabic vs non-Arabic).
-      3. Sort Arabic folios by integer value; emit contiguous runs (>=2)
-         as range FormattedLocators; emit singletons as single
-         FormattedLocators.
-      4. Emit non-Arabic (Roman, prefixed) folios individually (no collapse).
-      5. Sort the result by (section_ref, low_folio) for byte-determinism.
-
-    Returns: list[FormattedLocator]; one per emitted locator string.
+    Each exact Arabic folio label contributes one page to the collapse.
+    Evidence IDs are ordered by folio, then by ID within each folio.
+    Non-Arabic hits follow the Arabic runs in each section as singletons.
     """
     by_section: dict[str, list[Locator]] = {}
     for loc in locators:
@@ -77,62 +70,54 @@ def collapse_locators(locators: Iterable[Locator]) -> list[FormattedLocator]:
 
     out: list[FormattedLocator] = []
 
-    for section_ref, locs in by_section.items():
+    for section_ref, locs in sorted(by_section.items()):
         formatted_section = _format_section_ref(section_ref)
 
-        arabic = sorted(
-            [loc for loc in locs if _is_arabic(loc.folio)],
-            key=lambda loc: int(loc.folio),
-        )
-        non_arabic = sorted(
-            [loc for loc in locs if not _is_arabic(loc.folio)],
-            key=lambda loc: loc.folio,
-        )
+        arabic_ids: dict[str, list[int]] = {}
+        non_arabic: list[Locator] = []
+        for loc in locs:
+            if _is_arabic(loc.folio):
+                arabic_ids.setdefault(loc.folio, []).append(loc.evidence_id)
+            else:
+                non_arabic.append(loc)
 
-        # Emit non-Arabic individually (no collapse possible).
-        for loc in non_arabic:
-            out.append(FormattedLocator(
-                section_ref=formatted_section,
-                rendered=format_single_locator(section_ref, loc.folio),
-                is_range=False,
-                evidence_ids=(loc.evidence_id,),
-            ))
-
-        # Walk Arabic, partitioning into contiguous runs.
+        arabic = sorted((int(folio), folio) for folio in arabic_ids)
         i = 0
         while i < len(arabic):
             j = i
-            while (j + 1 < len(arabic)
-                   and int(arabic[j + 1].folio) == int(arabic[j].folio) + 1):
+            while j + 1 < len(arabic) and arabic[j + 1][0] == arabic[j][0] + 1:
                 j += 1
-            run = arabic[i:j + 1]
-            if len(run) == 1:
-                out.append(FormattedLocator(
+            low, first_folio = arabic[i]
+            high, _ = arabic[j]
+            is_range = j > i
+            rendered = (
+                _format_range_locator(section_ref, low, high)
+                if is_range
+                else format_single_locator(section_ref, first_folio)
+            )
+            evidence_ids = tuple(
+                evidence_id
+                for _, folio in arabic[i : j + 1]
+                for evidence_id in sorted(arabic_ids[folio])
+            )
+            out.append(
+                FormattedLocator(
                     section_ref=formatted_section,
-                    rendered=format_single_locator(section_ref, run[0].folio),
-                    is_range=False,
-                    evidence_ids=(run[0].evidence_id,),
-                ))
-            else:
-                low = int(run[0].folio)
-                high = int(run[-1].folio)
-                out.append(FormattedLocator(
-                    section_ref=formatted_section,
-                    rendered=_format_range_locator(section_ref, low, high),
-                    is_range=True,
-                    evidence_ids=tuple(loc.evidence_id for loc in run),
-                ))
+                    rendered=rendered,
+                    is_range=is_range,
+                    evidence_ids=evidence_ids,
+                )
+            )
             i = j + 1
 
-    # Stable sort by (section_ref, first_arabic_folio_or_string_folio).
-    def section_sort_key(fl: FormattedLocator) -> tuple[str, int, str]:
-        import re
-        m = re.search(r"\(pp?\. ([0-9]+)", fl.rendered)
-        if m:
-            return (fl.section_ref, 0, str(int(m.group(1))).zfill(8))
-        # Non-Arabic single-folio (e.g., Roman 'iii') — sort string after numerics
-        m2 = re.search(r"\(p\. ([^)]+)\)", fl.rendered)
-        return (fl.section_ref, 1, m2.group(1) if m2 else "")
+        for loc in sorted(non_arabic, key=lambda loc: (loc.folio, loc.evidence_id)):
+            out.append(
+                FormattedLocator(
+                    section_ref=formatted_section,
+                    rendered=format_single_locator(section_ref, loc.folio),
+                    is_range=False,
+                    evidence_ids=(loc.evidence_id,),
+                )
+            )
 
-    out.sort(key=section_sort_key)
     return out
