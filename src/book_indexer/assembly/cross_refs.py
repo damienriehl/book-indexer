@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Iterator
 
 from .errors import CycleDetectedError, DanglingRefError
 from .ir import IndexEntry
@@ -152,41 +153,41 @@ def build_see_also_edges(
 def find_cycle(
     edges: dict[str, list[str]],
 ) -> tuple[bool, list[str] | None]:
-    """DFS cycle detection on a directed graph.
+    """Iterative DFS cycle detection on a directed graph.
 
     Returns:
         ``(True, cycle_path)`` where ``cycle_path[0] == cycle_path[-1]``
         is the back-edge target; or ``(False, None)`` if the graph is
         a DAG.
 
-    Determinism: traversal order is sorted alphabetically over starting
-    nodes so a cycle is reported the same way every run.
+    Visit starting nodes alphabetically and follow successors in their
+    supplied order so the same cycle is reported every run.
     """
     WHITE, GRAY, BLACK = 0, 1, 2
     color: dict[str, int] = defaultdict(lambda: WHITE)
-    stack: list[str] = []
 
-    def dfs(node: str) -> list[str] | None:
-        color[node] = GRAY
-        stack.append(node)
-        for nxt in edges.get(node, []):
-            if color[nxt] == GRAY:
-                # Back-edge → cycle. Reconstruct path from nxt to current.
-                idx = stack.index(nxt)
-                return stack[idx:] + [nxt]
-            if color[nxt] == WHITE:
-                cycle = dfs(nxt)
-                if cycle is not None:
-                    return cycle
-        color[node] = BLACK
-        stack.pop()
-        return None
+    for root in sorted(edges):
+        if color[root] != WHITE:
+            continue
 
-    for node in sorted(edges):
-        if color[node] == WHITE:
-            cycle = dfs(node)
-            if cycle is not None:
-                return True, cycle
+        color[root] = GRAY
+        stack: list[tuple[str, Iterator[str]]] = [(root, iter(edges[root]))]
+        while stack:
+            node, successors = stack[-1]
+            for target in successors:
+                if color[target] == GRAY:
+                    path = [active_node for active_node, _ in stack]
+                    cycle_start = path.index(target)
+                    return True, path[cycle_start:] + [target]
+                if color[target] == WHITE:
+                    color[target] = GRAY
+                    stack.append((target, iter(edges.get(target, ()))))
+                    # Resume this iterator after the child finishes.
+                    break
+            else:
+                color[node] = BLACK
+                stack.pop()
+
     return False, None
 
 
